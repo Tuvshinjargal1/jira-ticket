@@ -13,7 +13,6 @@ import {
 import type {
   JiraTicket,
   TicketWithParticipants,
-  PersonGroup,
   SyncResult,
 } from "@/types";
 import type { ReportType } from "@/lib/planner-report";
@@ -830,7 +829,6 @@ type TabId = "all" | string;
 
 export default function Home() {
   const [allTickets, setAllTickets] = useState<TicketWithParticipants[]>([]);
-  const [byPerson, setByPerson] = useState<PersonGroup[]>([]);
   const [activeTab, setActiveTab] = useState<TabId>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
@@ -895,8 +893,6 @@ export default function Home() {
       if (!jiraRes.ok) throw new Error(data.error ?? "Ticket татахад алдаа гарлаа");
       const nextAll: TicketWithParticipants[] = data.allTickets ?? [];
       setAllTickets(nextAll);
-      setByPerson(data.byPerson ?? []);
-
       if (opts?.preserveUi) {
         const keys = new Set(nextAll.map((t) => t.key));
         setSelected((prev) => new Set([...prev].filter((k) => keys.has(k))));
@@ -1172,10 +1168,12 @@ export default function Home() {
   };
 
   // ── Current tab tickets ──
+  // Planner дээр тухайн хүнд assign хийгдсэн ticket-үүд
+  const ticketsOfWorker = (name: string) =>
+    allTickets.filter((t) => plannerStatusMap.get(t.key)?.workers.includes(name));
+
   const tabTickets = (
-    activeTab === "all"
-      ? allTickets
-      : (byPerson.find((p) => p.email === activeTab)?.tickets ?? [])
+    activeTab === "all" ? allTickets : ticketsOfWorker(activeTab)
   ).slice().sort((a, b) =>
     new Date(b.fields.created).getTime() - new Date(a.fields.created).getTime()
   );
@@ -1334,10 +1332,10 @@ export default function Home() {
                     Бүгд
                     <Badge variant="secondary">{allTickets.length}</Badge>
                   </TabsTrigger>
-                  {byPerson.map((p) => (
-                    <TabsTrigger key={p.email} value={p.email}>
-                      {p.displayName}
-                      <Badge variant="secondary">{p.tickets.length}</Badge>
+                  {workers.map((name) => (
+                    <TabsTrigger key={name} value={name}>
+                      {name}
+                      <Badge variant="secondary">{ticketsOfWorker(name).length}</Badge>
                     </TabsTrigger>
                   ))}
                 </TabsList>
