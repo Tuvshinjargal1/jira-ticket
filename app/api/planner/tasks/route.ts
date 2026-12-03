@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getMsToken, graphGet, graphPatch } from "@/lib/graph";
+import { WORKERS, workerIds, workersOf } from "@/lib/planner-board";
 import { assertApiSession } from "@/lib/session";
 
 const GP_GROUP_NAME = process.env.MS_GROUP_NAME ?? "GP Team";
@@ -52,10 +53,18 @@ export async function GET() {
     const token = await getMsToken();
     const planId = await resolvePlanId(token);
 
-    const data = (await graphGet(
-      token,
-      `/planner/plans/${planId}/tasks?$select=id,title,percentComplete,dueDateTime`
-    )) as { value: { id: string; title: string; percentComplete: number; dueDateTime?: string | null }[] };
+    const [data, nameToId] = await Promise.all([
+      graphGet(token, `/planner/plans/${planId}/tasks?$select=id,title,percentComplete,dueDateTime,assignments`) as Promise<{
+        value: {
+          id: string;
+          title: string;
+          percentComplete: number;
+          dueDateTime?: string | null;
+          assignments?: Record<string, unknown>;
+        }[];
+      }>,
+      workerIds(token),
+    ]);
 
     const keyPattern = /^\[([A-Z]+-\d+)\]/;
     const tasks = (data.value ?? [])
@@ -67,11 +76,15 @@ export async function GET() {
           status: toStatusLabel(t.percentComplete ?? 0),
           taskId: t.id,
           dueDate: plannerDay(t.dueDateTime),
+          workers: workersOf(t.assignments, nameToId),
         };
       })
-      .filter((t): t is { key: string; status: string; taskId: string; dueDate: string | null } => t !== null);
+      .filter(
+        (t): t is { key: string; status: string; taskId: string; dueDate: string | null; workers: string[] } =>
+          t !== null
+      );
 
-    return NextResponse.json({ tasks });
+    return NextResponse.json({ tasks, workers: WORKERS });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: 500 });
