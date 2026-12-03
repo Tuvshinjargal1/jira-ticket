@@ -20,7 +20,7 @@ import type { ReportType } from "@/lib/planner-report";
 import { adfToPlainText } from "@/lib/adf";
 import { getRequestTypeName } from "@/lib/request-type";
 import { cn } from "@/lib/utils";
-import { PlannerSchedule } from "@/components/planner-schedule";
+import { clearScheduleCache, PlannerSchedule } from "@/components/planner-schedule";
 import { TeamDashboard } from "@/components/team/team-dashboard";
 import { TicketDueDate } from "@/components/ticket-due";
 import { TicketSubtasks } from "@/components/ticket-subtasks";
@@ -126,7 +126,7 @@ function ColorBadge({
 
 const PLANNER_STATUSES = ["Not Started", "In Progress", "Completed"] as const;
 
-type PlannerTicket = { status: string; taskId: string; dueDate: string | null };
+type PlannerTicket = { status: string; taskId: string; dueDate: string | null; workers: string[] };
 
 const PLANNER_STATUS_STYLES: Record<string, string> = {
   "Completed": tone.neutral,
@@ -198,16 +198,20 @@ function TicketRow({
   isChecked,
   onToggle,
   plannerInfo,
+  workerOptions,
   onStatusChange,
   onDueChange,
+  onWorkerChange,
 }: {
   ticket: JiraTicket & { participants?: string[] };
   showParticipants: boolean;
   isChecked: boolean;
   onToggle: (key: string) => void;
   plannerInfo: PlannerTicket | undefined;
+  workerOptions: string[];
   onStatusChange: (key: string, taskId: string, newStatus: string) => void;
   onDueChange: (key: string, taskId: string, value: string) => Promise<void>;
+  onWorkerChange: (key: string, taskId: string, workers: string[]) => Promise<void>;
 }) {
   const f = ticket.fields;
   const created = new Date(f.created).toLocaleDateString("mn-MN");
@@ -216,6 +220,25 @@ function TicketRow({
   const isSynced = !!plannerInfo;
   const [savingDue, setSavingDue] = useState(false);
   const [dueError, setDueError] = useState("");
+  const [savingWorker, setSavingWorker] = useState(false);
+  const [workerError, setWorkerError] = useState("");
+  const selectedWorkers = plannerInfo?.workers ?? [];
+
+  async function toggleWorker(name: string) {
+    if (!plannerInfo?.taskId) return;
+    const next = selectedWorkers.includes(name)
+      ? selectedWorkers.filter((item) => item !== name)
+      : [...selectedWorkers, name];
+    setSavingWorker(true);
+    setWorkerError("");
+    try {
+      await onWorkerChange(ticket.key, plannerInfo.taskId, next);
+    } catch (err: unknown) {
+      setWorkerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingWorker(false);
+    }
+  }
 
   return (
     <TableRow
@@ -272,9 +295,9 @@ function TicketRow({
           )}
         </div>
       </TableCell>
-      <TableCell className="py-3 max-w-md whitespace-normal align-top">
+      <TableCell className="py-3 min-w-[24rem] max-w-3xl whitespace-normal align-top">
         <div className="flex flex-col gap-1">
-          <span className="text-sm line-clamp-2">{f.summary}</span>
+          <span className="text-sm break-words">{f.summary}</span>
           {plannerInfo?.taskId && (
             <>
               <TicketDueDate
@@ -307,6 +330,37 @@ function TicketRow({
           </div>
         </div>
       </TableCell>
+      <TableCell className="py-3 align-top" onClick={(e) => e.stopPropagation()}>
+        {plannerInfo?.taskId ? (
+          <div className="flex max-w-48 flex-col items-start gap-1">
+            <div className="flex flex-wrap gap-1">
+              {workerOptions.map((name) => {
+                const active = selectedWorkers.includes(name);
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    disabled={savingWorker}
+                    aria-pressed={active}
+                    onClick={() => toggleWorker(name)}
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-foreground/10 transition-colors disabled:opacity-60",
+                      active
+                        ? "bg-primary text-primary-foreground ring-primary"
+                        : "bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+                    )}
+                  >
+                    {name}
+                  </button>
+                );
+              })}
+            </div>
+            {workerError && <p className="text-xs text-destructive">{workerError}</p>}
+          </div>
+        ) : (
+          <span className="text-xs text-muted-foreground">—</span>
+        )}
+      </TableCell>
       <TableCell className="py-3 align-top">
         {requestType ? (
           <ColorBadge label={requestType} colorMap={REQUEST_TYPE_COLORS} />
@@ -331,6 +385,7 @@ function TicketRow({
 const TICKET_COLUMNS = [
   "Key",
   "Гарчиг",
+  "Хийж байгаа",
   "Хүсэлтийн төрөл",
   "Статус",
   "Эрэмбэ",
@@ -362,8 +417,10 @@ function TicketTable({
   onToggleOne,
   onToggleAll,
   plannerStatusMap,
+  workers,
   onStatusChange,
   onDueChange,
+  onWorkerChange,
 }: {
   tickets: (JiraTicket & { participants?: string[] })[];
   showParticipants: boolean;
@@ -371,8 +428,10 @@ function TicketTable({
   onToggleOne: (key: string) => void;
   onToggleAll: (keys: string[]) => void;
   plannerStatusMap: Map<string, PlannerTicket>;
+  workers: string[];
   onStatusChange: (key: string, taskId: string, newStatus: string) => void;
   onDueChange: (key: string, taskId: string, value: string) => Promise<void>;
+  onWorkerChange: (key: string, taskId: string, workers: string[]) => Promise<void>;
 }) {
   const [completedOpen, setCompletedOpen] = useState(false);
 
@@ -396,8 +455,10 @@ function TicketTable({
         isChecked={selected.has(ticket.key)}
         onToggle={onToggleOne}
         plannerInfo={plannerStatusMap.get(ticket.key)}
+        workerOptions={workers}
         onStatusChange={onStatusChange}
         onDueChange={onDueChange}
+        onWorkerChange={onWorkerChange}
       />
     ));
 
@@ -786,6 +847,7 @@ export default function Home() {
   const [downloading, setDownloading] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [completeError, setCompleteError] = useState<string | null>(null);
+  const [workers, setWorkers] = useState<string[]>([]);
   const [completeSummary, setCompleteSummary] = useState<{
     completed: number;
     open: number;
@@ -845,9 +907,15 @@ export default function Home() {
         const plannerData = await plannerRes.json();
         const map = new Map<string, PlannerTicket>();
         for (const t of (plannerData.tasks ?? [])) {
-          map.set(t.key, { status: t.status, taskId: t.taskId ?? "", dueDate: t.dueDate ?? null });
+          map.set(t.key, {
+            status: t.status,
+            taskId: t.taskId ?? "",
+            dueDate: t.dueDate ?? null,
+            workers: t.workers ?? [],
+          });
         }
         setPlannerStatusMap(map);
+        if (Array.isArray(plannerData.workers)) setWorkers(plannerData.workers);
       }
     } catch (e: unknown) {
       setFetchError(e instanceof Error ? e.message : String(e));
@@ -918,17 +986,23 @@ export default function Home() {
         setPlannerStatusMap((prev) => {
           const next = new Map(prev);
           for (const t of (refreshData.tasks ?? [])) {
-            next.set(t.key, { status: t.status, taskId: t.taskId ?? "", dueDate: t.dueDate ?? null });
+            next.set(t.key, {
+              status: t.status,
+              taskId: t.taskId ?? "",
+              dueDate: t.dueDate ?? null,
+              workers: t.workers ?? [],
+            });
           }
           return next;
         });
+        if (Array.isArray(refreshData.workers)) setWorkers(refreshData.workers);
       } else {
         setPlannerStatusMap((prev) => {
           const next = new Map(prev);
           syncResults
             .filter((r) => r.status === "created" || r.status === "skipped")
             .forEach((r) => {
-              if (!next.has(r.key)) next.set(r.key, { status: "Not Started", taskId: "", dueDate: null });
+              if (!next.has(r.key)) next.set(r.key, { status: "Not Started", taskId: "", dueDate: null, workers: [] });
             });
           return next;
         });
@@ -1002,6 +1076,37 @@ export default function Home() {
     }
   };
 
+  // ── Хийж байгаа (worker) өөрчлөх ──
+  const handleWorkerChange = async (key: string, taskId: string, workersNext: string[]) => {
+    if (!taskId) return;
+    let previous: string[] = [];
+    setPlannerStatusMap((prev) => {
+      const next = new Map(prev);
+      const cur = next.get(key);
+      if (cur) {
+        previous = cur.workers;
+        next.set(key, { ...cur, workers: workersNext });
+      }
+      return next;
+    });
+    const res = await fetch(`/api/planner/tasks/${taskId}/worker`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workers: workersNext }),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      setPlannerStatusMap((prev) => {
+        const next = new Map(prev);
+        const cur = next.get(key);
+        if (cur) next.set(key, { ...cur, workers: previous });
+        return next;
+      });
+      throw new Error(data.error || "Хэн хийхийг хадгалж чадсангүй");
+    }
+    clearScheduleCache();
+  };
+
   // ── Jira хаагдсан → Planner Complete ──
   const completeResolvedInPlanner = async () => {
     setCompleting(true);
@@ -1027,7 +1132,7 @@ export default function Home() {
           if (r.status === "completed") {
             const cur = next.get(r.key);
             if (cur) next.set(r.key, { ...cur, status: "Completed" });
-            else next.set(r.key, { status: "Completed", taskId: r.taskId ?? "", dueDate: null });
+            else next.set(r.key, { status: "Completed", taskId: r.taskId ?? "", dueDate: null, workers: [] });
           }
         }
         return next;
@@ -1267,8 +1372,10 @@ export default function Home() {
               onToggleOne={toggleOne}
               onToggleAll={toggleGroup}
               plannerStatusMap={plannerStatusMap}
+              workers={workers}
               onStatusChange={handleStatusChange}
               onDueChange={handleDueChange}
+              onWorkerChange={handleWorkerChange}
             />
           </div>
         )}

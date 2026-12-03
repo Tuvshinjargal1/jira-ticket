@@ -1,10 +1,11 @@
 import { getJiraAuthHeader } from "@/lib/jira";
-import { getMsToken, graphGet, graphPatch } from "@/lib/graph";
+import { getMsToken, graphGet, graphPatch, graphPost } from "@/lib/graph";
 
 const ENV_PLAN_ID = process.env.MS_PLAN_ID ?? "";
 const JIRA_BASE_URL = process.env.JIRA_BASE_URL!;
 
 const PERSON_ORDER = ["Tuvshinjargal", "Nandintsetseg", "Khuslen", "Khulan"];
+export const WORKERS = PERSON_ORDER;
 const BOARD_CACHE_MS = 3 * 60 * 1000;
 
 type BoardData = {
@@ -23,6 +24,7 @@ export type BoardTask = {
   title: string;
   key: string | null;
   bucket: string;
+  workers: string[];
   status: "Not Started" | "In Progress" | "Completed";
   percentComplete: number;
   dueDate: string | null;
@@ -37,6 +39,7 @@ export type ChecklistItem = {
 
 export type PlannerTask = {
   id: string;
+  assignments?: Record<string, unknown>;
   title: string;
   percentComplete?: number;
   dueDateTime?: string | null;
@@ -74,6 +77,57 @@ function jiraKey(title: string): string | null {
 export function personRank(name: string): number {
   const index = PERSON_ORDER.indexOf(name);
   return index === -1 ? PERSON_ORDER.length : index;
+}
+
+const userIdByName = new Map<string, string>();
+
+async function userIdFor(token: string, name: string): Promise<string | null> {
+  const cached = userIdByName.get(name);
+  if (cached) return cached;
+  const email = `${name.toLowerCase()}@zerotech.mn`;
+  const filter = encodeURIComponent(`mail eq '${email}' or userPrincipalName eq '${email}'`);
+  const data = (await graphGet(token, `/users?$filter=${filter}&$select=id`)) as {
+    value?: { id: string }[];
+  };
+  const id = data.value?.[0]?.id ?? null;
+  if (id) userIdByName.set(name, id);
+  return id;
+}
+
+/** Ажилтны нэр → Microsoft user id. Олдоогүй бол Map-д орохгүй. */
+export async function workerIds(token: string): Promise<Map<string, string>> {
+  const entries = await Promise.all(
+    WORKERS.map(async (name) => [name, await userIdFor(token, name).catch(() => null)] as const)
+  );
+  const map = new Map<string, string>();
+  for (const [name, id] of entries) if (id) map.set(name, id);
+  return map;
+}
+
+/** Task-ийн assignments-оос ажилтны нэрийг гаргана */
+export function workersOf(
+  assignments: Record<string, unknown> | undefined,
+  nameToId: Map<string, string>
+): string[] {
+  const assigned = new Set(Object.keys(assignments ?? {}));
+  return WORKERS.filter((name) => {
+    const id = nameToId.get(name);
+    return !!id && assigned.has(id);
+  });
+}
+
+async function bucketIdFor(token: string, planId: string, name: string): Promise<string> {
+  const bucketData = (await graphGet(token, `/planner/plans/${planId}/buckets`)) as {
+    value?: { id: string; name: string }[];
+  };
+  const found = (bucketData.value ?? []).find((bucket) => bucket.name === name)?.id;
+  if (found) return found;
+  const created = (await graphPost(token, "/planner/buckets", {
+    name,
+    planId,
+    orderHint: " !",
+  })) as { id: string };
+  return created.id;
 }
 
 export async function resolvePlanId(token: string): Promise<string> {
@@ -153,6 +207,7 @@ export async function loadBoard(
   });
 
   const bucketName = new Map((bucketData.value ?? []).map((bucket) => [bucket.id, bucket.name]));
+  const nameToId = await workerIds(token);
   const keys = visible.map((task) => jiraKey(task.title)).filter((key): key is string => !!key);
   let dues = new Map<string, string | null>();
   try {
@@ -177,6 +232,7 @@ export async function loadBoard(
       title: task.title,
       key,
       bucket,
+      workers: workersOf(task.assignments, nameToId),
       status: statusOf(task.percentComplete ?? 0),
       percentComplete: task.percentComplete ?? 0,
       dueDate,
@@ -334,6 +390,58 @@ export async function setChecklistChecked(
     details["@odata.etag"]
   );
   return loadChecklist(taskId);
+}
+
+/**
+ * Task-ийн "Хийж байгаа" хүмүүсийг Planner assignments-аар тохируулна.
+ * Bucket нь эхний сонгосон хүний багана руу шилжинэ (хуваарийн багана).
+ */
+export async function setTaskWorkers(taskId: string, workers: string[]): Promise<void> {
+  assertPlannerTaskId(taskId);
+  const unique = Array.from(new Set(workers));
+  if (unique.some((name) => !WORKERS.includes(name))) throw new Error("Хүн буруу");
+
+  const token = await getMsToken();
+  const planId = await resolvePlanId(token);
+  const nameToId = await workerIds(token);
+
+  const wantIds = new Set<string>();
+  for (const name of unique) {
+    const id = nameToId.get(name);
+    if (!id) throw new Error(`${name} Microsoft дээр олдсонгүй`);
+    wantIds.add(id);
+  }
+
+  const task = (await graphGet(token, `/planner/tasks/${taskId}`)) as {
+    "@odata.etag": string;
+    bucketId?: string;
+    assignments?: Record<string, unknown>;
+  };
+  const current = task.assignments ?? {};
+
+  const assignmentChanges: Record<string, unknown> = {};
+  for (const id of Object.keys(current)) {
+    if (!wantIds.has(id)) assignmentChanges[id] = null;
+  }
+  for (const id of wantIds) {
+    if (!(id in current)) {
+      assignmentChanges[id] = {
+        "@odata.type": "#microsoft.graph.plannerAssignment",
+        orderHint: " !",
+      };
+    }
+  }
+
+  const changes: Record<string, unknown> = {};
+  if (Object.keys(assignmentChanges).length) changes.assignments = assignmentChanges;
+  if (unique.length) {
+    const bucketId = await bucketIdFor(token, planId, unique[0]);
+    if (bucketId !== task.bucketId) changes.bucketId = bucketId;
+  }
+
+  invalidateBoardCache();
+  if (!Object.keys(changes).length) return;
+  await graphPatch(token, `/planner/tasks/${taskId}`, changes, task["@odata.etag"]);
 }
 
 export async function setTaskDueDate(taskId: string, dueDate: string | null): Promise<void> {

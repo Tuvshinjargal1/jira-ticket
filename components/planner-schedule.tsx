@@ -116,6 +116,10 @@ type ScheduleCache = {
 
 let scheduleCache: ScheduleCache | null = null;
 
+export function clearScheduleCache() {
+  scheduleCache = null;
+}
+
 function readScheduleCache(): ScheduleCache | null {
   if (!scheduleCache) return null;
   if (Date.now() - scheduleCache.fetchedAt > SCHEDULE_CACHE_MS) {
