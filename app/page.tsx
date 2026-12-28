@@ -20,6 +20,7 @@ import { adfToPlainText } from "@/lib/adf";
 import { getRequestTypeName } from "@/lib/request-type";
 import { cn } from "@/lib/utils";
 import { clearScheduleCache, PlannerSchedule } from "@/components/planner-schedule";
+import { MopGenerator } from "@/components/mop-generator";
 import { TeamDashboard } from "@/components/team/team-dashboard";
 import { TicketDueDate } from "@/components/ticket-due";
 import { TicketSubtasks } from "@/components/ticket-subtasks";
@@ -1212,6 +1213,8 @@ export default function Home() {
           <PlannerSchedule mode="mine" account={account} />
         ) : view === "schedule" ? (
           <PlannerSchedule />
+        ) : view === "mop" ? (
+          <MopGenerator tickets={allTickets} account={account} />
         ) : (
         <>
         {/* Controls */}

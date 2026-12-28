@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   CalendarDays,
   ClipboardList,
+  FileText,
   ListTodo,
   LogOut,
   Menu,
@@ -16,7 +17,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ThemeToggle } from "@/components/theme-toggle";
 
-export type AppView = "tickets" | "mine" | "schedule" | "team";
+export type AppView = "tickets" | "mine" | "schedule" | "mop" | "team";
 
 type NavItem = { id: AppView; label: string; icon: LucideIcon; description: string };
 
@@ -27,6 +28,7 @@ export const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
       { id: "tickets", label: "Тикет", icon: ClipboardList, description: "DC project-ийн Jira ticket-үүдийг Planner руу sync хийх" },
       { id: "mine", label: "Миний ажил", icon: ListTodo, description: "Танд оноогдсон Planner task-ууд" },
       { id: "schedule", label: "Хуваарь", icon: CalendarDays, description: "Багийн Planner самбар, хугацаа" },
+      { id: "mop", label: "MOP үүсгэх", icon: FileText, description: "Deployment-ийн MOP баримтыг Word файлаар үүсгэх" },
     ],
   },
   {
